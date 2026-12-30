@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>.timers</title>
+<style>
+  :root {
+    --bg: #0c0c0c;
+    --fg: #d4d4d4;
+    --dim: #666666;
+    --accent: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 14px;
+    line-height: 1.6;
+    margin: 2rem;
+    max-width: 65ch;
+  }
+  #list {
+    margin-bottom: 1.5rem;
+    white-space: pre;
+    overflow-x: auto;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  button {
+    background: none;
+    border: 1px solid var(--dim);
+    color: var(--fg);
+    font-family: inherit;
+    font-size: 12px;
+    padding: 1px 6px;
+    cursor: pointer;
+  }
+  button:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  button.rst {
+    border: none;
+    color: var(--dim);
+    padding: 0;
+  }
+  button.rst:hover { color: var(--accent); }
+  .panel {
+    display: none;
+    margin-top: 1rem;
+    border-top: 1px dashed var(--dim);
+    padding-top: 1rem;
+  }
+  .panel.open { display: block; }
+  textarea, input {
+    width: 100%;
+    background: #141414;
+    color: var(--fg);
+    border: 1px solid var(--dim);
+    font-family: inherit;
+    font-size: 13px;
+    padding: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  textarea { height: 10rem; tab-size: 4; }
+  .status {
+    color: var(--dim);
+    font-size: 12px;
+    margin-left: auto;
+  }
+</style>
+</head>
+<body>
+
+<div id="list"></div>
+
+<div class="controls">
+  <button id="btn-edit">[edit]</button>
+  <button id="btn-now">[+ now]</button>
+  <button id="btn-sync">[pull]</button>
+  <button id="btn-cfg">[gist]</button>
+  <span class="status" id="status">local</span>
+</div>
+
+<div id="panel-edit" class="panel">
+  <textarea id="raw" spellcheck="false"></textarea>
+  <button id="btn-save">[push to gist]</button>
+</div>
+
+<div id="panel-cfg" class="panel">
+  <input id="cfg-id" placeholder="Gist ID">
+  <input id="cfg-tok" type="password" placeholder="GitHub Token (gist scope)">
+  <button id="btn-cfg-save">[save config & pull]</button>
+</div>
+
+<script>
+const K_DATA = 'dot_timers_raw';
+const K_ID   = 'dot_timers_gist_id';
+const K_TOK  = 'dot_timers_gh_tok';
+const FILE   = '.timers';
+
+const $ = id => document.getElementById(id);
+const list = $('list'), raw = $('raw'), status = $('status');
+
+raw.value = localStorage.getItem(K_DATA) || `nodrink\t1797050755\nabcd\t1798016531\nnogaming\t1797088629`;
+$('cfg-id').value = localStorage.getItem(K_ID) || '';
+$('cfg-tok').value = localStorage.getItem(K_TOK) || '';
+
+function fmt(sec) {
+  const neg = sec < 0 ? '-' : '';
+  sec = Math.abs(Math.floor(sec));
+  const w = Math.floor(sec / 604800); sec %= 604800;
+  const d = Math.floor(sec / 86400);  sec %= 86400;
+  const h = Math.floor(sec / 3600);   sec %= 3600;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  const p = n => String(n).padStart(2, '0');
+  const out = [];
+  if (w > 0) out.push(`${p(w)}w`);
+  if (d > 0) out.push(`${p(d)}d`);
+  out.push(`${p(h)}h`, `${p(m)}m`, `${p(s)}s`);
+  return neg + out.join(' ');
+}
+
+function parseLines() {
+  return raw.value.split('\n').map((line, idx) => {
+    const m = line.trim().match(/^(\S+)\s+(-?\d+)$/);
+    return m ? { name: m[1], ts: Number(m[2]), lineIdx: idx } : null;
+  }).filter(Boolean);
+}
+
+function render() {
+  const now = Math.floor(Date.now() / 1000);
+  const entries = parseLines();
+  const maxLen = entries.reduce((max, e) => Math.max(max, e.name.length), 0);
+
+  list.innerHTML = '';
+  if (!entries.length) {
+    list.textContent = '(no timers)';
+    return;
+  }
+
+  for (const e of entries) {
+    const row = document.createElement('div');
+    row.className = 'row';
+
+    const span = document.createElement('span');
+    span.textContent = `${e.name.padEnd(maxLen + 2, ' ')}${fmt(now - e.ts)}`;
+
+    const btn = document.createElement('button');
+    btn.className = 'rst';
+    btn.textContent = '[rst]';
+    btn.title = `Reset ${e.name} to ${now}`;
+    btn.onclick = () => resetTimer(e.lineIdx, e.name);
+
+    row.append(span, btn);
+    list.appendChild(row);
+  }
+}
+
+async function resetTimer(lineIdx, name) {
+  const now = Math.floor(Date.now() / 1000);
+  const lines = raw.value.split('\n');
+  lines[lineIdx] = `${name}\t${now}`;
+  raw.value = lines.join('\n');
+  localStorage.setItem(K_DATA, raw.value);
+  render();
+  await pushGist();
+}
+
+async function pullGist() {
+  const id = localStorage.getItem(K_ID);
+  const tok = localStorage.getItem(K_TOK);
+  if (!id || !tok) { status.textContent = 'no gist config'; return; }
+
+  status.textContent = 'pulling...';
+  try {
+    const res = await fetch(`https://github.com{id}`, {
+      headers: { Authorization: `Bearer ${tok}`, Accept: 'application/vnd.github+json' },
+      cache: 'no-store'
+    });
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+    const file = data.files[FILE] || Object.values(data.files)[0];
+    if (file && typeof file.content === 'string') {
+      raw.value = file.content;
+      localStorage.setItem(K_DATA, raw.value);
+      render();
+      status.textContent = `synced ${new Date().toLocaleTimeString([], {hour12:false})}`;
+    }
+  } catch (err) {
+    status.textContent = `pull err (${err.message})`;
+  }
+}
+
+async function pushGist() {
+  localStorage.setItem(K_DATA, raw.value);
+  const id = localStorage.getItem(K_ID);
+  const tok = localStorage.getItem(K_TOK);
+  if (!id || !tok) { status.textContent = 'saved locally'; return; }
+
+  status.textContent = 'pushing...';
+  try {
+    const res = await fetch(`https://github.com{id}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ files: { [FILE]: { content: raw.value } } })
+    });
+    if (!res.ok) throw new Error(res.status);
+    status.textContent = `pushed ${new Date().toLocaleTimeString([], {hour12:false})}`;
+  } catch (err) {
+    status.textContent = `push err (${err.message})`;
+  }
+}
+
+$('btn-edit').onclick = () => $('panel-edit').classList.toggle('open');
+$('btn-cfg').onclick  = () => $('panel-cfg').classList.toggle('open');
+$('btn-sync').onclick = pullGist;
+$('btn-save').onclick = () => { render(); pushGist(); };
+
+$('btn-now').onclick = () => {
+  const ts = Math.floor(Date.now() / 1000);
+  const pre = raw.value && !raw.value.endsWith('\n') ? '\n' : '';
+  raw.value += `${pre}timer\t${ts}`;
+  $('panel-edit').classList.add('open');
+  render();
+};
+
+$('btn-cfg-save').onclick = () => {
+  localStorage.setItem(K_ID, $('cfg-id').value.trim());
+  localStorage.setItem(K_TOK, $('cfg-tok').value.trim());
+  $('panel-cfg').classList.remove('open');
+  pullGist();
+};
+
+setInterval(render, 250);
+render();
+if (localStorage.getItem(K_ID) && localStorage.getItem(K_TOK)) pullGist();
+</script>
+</body>
+</html>
