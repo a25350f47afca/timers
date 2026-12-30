@@ -10,6 +10,7 @@
     --fg: #d4d4d4;
     --dim: #666666;
     --accent: #ffffff;
+    --danger: #d9534f;
   }
   * { box-sizing: border-box; }
   body {
@@ -29,7 +30,11 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 1.5rem;
+    gap: 1.25rem;
+  }
+  .actions {
+    display: flex;
+    gap: 0.6rem;
   }
   .controls {
     display: flex;
@@ -50,12 +55,13 @@
     border-color: var(--accent);
     color: var(--accent);
   }
-  button.rst {
+  button.row-btn {
     border: none;
     color: var(--dim);
     padding: 0;
   }
-  button.rst:hover { color: var(--accent); }
+  button.row-btn:hover { color: var(--accent); }
+  button.del-btn:hover { color: var(--danger); }
   .panel {
     display: none;
     margin-top: 1rem;
@@ -63,6 +69,10 @@
     padding-top: 1rem;
   }
   .panel.open { display: block; }
+  .inline-form {
+    display: flex;
+    gap: 0.5rem;
+  }
   textarea, input {
     width: 100%;
     background: #141414;
@@ -70,10 +80,10 @@
     border: 1px solid var(--dim);
     font-family: inherit;
     font-size: 13px;
-    padding: 0.5rem;
-    margin-bottom: 0.5rem;
+    padding: 0.4rem 0.5rem;
   }
-  textarea { height: 10rem; tab-size: 4; }
+  .panel > input { margin-bottom: 0.5rem; }
+  textarea { height: 10rem; tab-size: 4; margin-bottom: 0.5rem; }
   .status {
     color: var(--dim);
     font-size: 12px;
@@ -86,11 +96,18 @@
 <div id="list"></div>
 
 <div class="controls">
+  <button id="btn-new">[+ new]</button>
   <button id="btn-edit">[edit]</button>
-  <button id="btn-now">[+ now]</button>
   <button id="btn-sync">[pull]</button>
   <button id="btn-cfg">[gist]</button>
   <span class="status" id="status">local</span>
+</div>
+
+<div id="panel-new" class="panel">
+  <form id="form-new" class="inline-form">
+    <input id="new-name" placeholder="timer_name (no spaces)" autocomplete="off">
+    <button type="submit">[add]</button>
+  </form>
 </div>
 
 <div id="panel-edit" class="panel">
@@ -109,6 +126,7 @@ const K_DATA = 'dot_timers_raw';
 const K_ID   = 'dot_timers_gist_id';
 const K_TOK  = 'dot_timers_gh_tok';
 const FILE   = '.timers';
+const GIST_API = 'https://api.github.com/gists/';
 
 const $ = id => document.getElementById(id);
 const list = $('list'), raw = $('raw'), status = $('status');
@@ -158,13 +176,23 @@ function render() {
     const span = document.createElement('span');
     span.textContent = `${e.name.padEnd(maxLen + 2, ' ')}${fmt(now - e.ts)}`;
 
-    const btn = document.createElement('button');
-    btn.className = 'rst';
-    btn.textContent = '[rst]';
-    btn.title = `Reset ${e.name} to ${now}`;
-    btn.onclick = () => resetTimer(e.lineIdx, e.name);
+    const actions = document.createElement('span');
+    actions.className = 'actions';
 
-    row.append(span, btn);
+    const rstBtn = document.createElement('button');
+    rstBtn.className = 'row-btn';
+    rstBtn.textContent = '[rst]';
+    rstBtn.title = `Reset ${e.name} to now`;
+    rstBtn.onclick = () => resetTimer(e.lineIdx, e.name);
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'row-btn del-btn';
+    delBtn.textContent = '[del]';
+    delBtn.title = `Delete ${e.name}`;
+    delBtn.onclick = () => deleteTimer(e.lineIdx, e.name);
+
+    actions.append(rstBtn, delBtn);
+    row.append(span, actions);
     list.appendChild(row);
   }
 }
@@ -174,7 +202,26 @@ async function resetTimer(lineIdx, name) {
   const lines = raw.value.split('\n');
   lines[lineIdx] = `${name}\t${now}`;
   raw.value = lines.join('\n');
-  localStorage.setItem(K_DATA, raw.value);
+  render();
+  await pushGist();
+}
+
+async function deleteTimer(lineIdx, name) {
+  if (!confirm(`Delete timer "${name}"?`)) return;
+  const lines = raw.value.split('\n');
+  lines.splice(lineIdx, 1);
+  raw.value = lines.join('\n');
+  render();
+  await pushGist();
+}
+
+async function addTimer(name) {
+  const clean = name.trim().replace(/\s+/g, '_');
+  if (!clean) return;
+  const now = Math.floor(Date.now() / 1000);
+  const lines = raw.value.split('\n').filter(l => l.trim() !== '');
+  lines.push(`${clean}\t${now}`);
+  raw.value = lines.join('\n');
   render();
   await pushGist();
 }
@@ -186,7 +233,7 @@ async function pullGist() {
 
   status.textContent = 'pulling...';
   try {
-    const res = await fetch(`https://api.github.com/gists/${id}`, {
+    const res = await fetch(GIST_API + id, {
       headers: { Authorization: `Bearer ${tok}`, Accept: 'application/vnd.github+json' },
       cache: 'no-store'
     });
@@ -212,7 +259,7 @@ async function pushGist() {
 
   status.textContent = 'pushing...';
   try {
-    const res = await fetch(`https://api.github.com/gists/${id}`, {
+    const res = await fetch(GIST_API + id, {
       method: 'PATCH',
       headers: {
         Authorization: `Bearer ${tok}`,
@@ -228,23 +275,35 @@ async function pushGist() {
   }
 }
 
-$('btn-edit').onclick = () => $('panel-edit').classList.toggle('open');
-$('btn-cfg').onclick  = () => $('panel-cfg').classList.toggle('open');
-$('btn-sync').onclick = pullGist;
-$('btn-save').onclick = () => { render(); pushGist(); };
+function togglePanel(id) {
+  ['panel-new', 'panel-edit', 'panel-cfg'].forEach(p => {
+    if (p === id) $(p).classList.toggle('open');
+    else $(p).classList.remove('open');
+  });
+}
 
-$('btn-now').onclick = () => {
-  const ts = Math.floor(Date.now() / 1000);
-  const pre = raw.value && !raw.value.endsWith('\n') ? '\n' : '';
-  raw.value += `${pre}timer\t${ts}`;
-  $('panel-edit').classList.add('open');
-  render();
+$('btn-new').onclick = () => {
+  togglePanel('panel-new');
+  if ($('panel-new').classList.contains('open')) $('new-name').focus();
+};
+$('btn-edit').onclick = () => togglePanel('panel-edit');
+$('btn-cfg').onclick  = () => togglePanel('panel-cfg');
+$('btn-sync').onclick = pullGist;
+$('btn-save').onclick = () => { render(); pushGist(); togglePanel(null); };
+
+$('form-new').onsubmit = async (e) => {
+  e.preventDefault();
+  const input = $('new-name');
+  const val = input.value;
+  input.value = '';
+  togglePanel(null);
+  await addTimer(val);
 };
 
 $('btn-cfg-save').onclick = () => {
   localStorage.setItem(K_ID, $('cfg-id').value.trim());
   localStorage.setItem(K_TOK, $('cfg-tok').value.trim());
-  $('panel-cfg').classList.remove('open');
+  togglePanel(null);
   pullGist();
 };
 
