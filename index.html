@@ -186,7 +186,7 @@ async function pullGist() {
 
   status.textContent = 'pulling...';
   try {
-    const res = await fetch(`https://github.com{id}`, {
+    const res = await fetch(`https://api.github.com/gists/${id}`, {
       headers: { Authorization: `Bearer ${tok}`, Accept: 'application/vnd.github+json' },
       cache: 'no-store'
     });
@@ -212,7 +212,7 @@ async function pushGist() {
 
   status.textContent = 'pushing...';
   try {
-    const res = await fetch(`https://github.com{id}`, {
+    const res = await fetch(`https://api.github.com/gists/${id}`, {
       method: 'PATCH',
       headers: {
         Authorization: `Bearer ${tok}`,
